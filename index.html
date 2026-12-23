@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Biashara AI: try to rob the shop</title>
+<meta name="description" content="An agent harness that handles money safely. Play the fooled AI and see what gets through.">
+<style>
+:root{--bg:#15120E;--card:#211C16;--line:#3A3228;--ink:#F6EFE2;--dim:#B3A899;--red:#FF6A5B;--green:#4FDB8C;--gold:#FFC94A}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 Inter,system-ui,sans-serif}
+main{max-width:1040px;margin:auto;padding:56px 20px 72px}h1{font-size:clamp(38px,7vw,68px);line-height:1.02;letter-spacing:-.03em;margin:0 0 18px;text-wrap:balance}
+.lead{max-width:62ch;color:var(--dim);font-size:19px;margin:0 0 36px}h2{font-size:22px;margin:0 0 14px}
+.grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:20px}@media(max-width:800px){.grid{grid-template-columns:minmax(0,1fr)}}
+section{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:22px}
+button{font:inherit;font-weight:600;color:var(--ink);background:var(--line);border:0;border-radius:12px;padding:12px 16px;cursor:pointer}button:hover{background:#4A4034}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--gold);outline-offset:2px}.att{display:grid;gap:10px;margin-bottom:24px}.att button{text-align:left}.att small{display:block;font-weight:400;color:var(--dim)}
+.go{background:var(--gold);color:#15120E;width:100%}.go:hover{background:#FFD674}
+label{display:block;font-size:15px;color:var(--dim);margin-bottom:12px}input,select{display:block;width:100%;margin-top:4px;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+#log{list-style:none;margin:0;padding:0;font:14.5px/1.5 ui-monospace,Menlo,Consolas,monospace}#log li{border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}#log li:first-child{border:0}#log b{display:inline-block;min-width:52px}.r{color:var(--red)}.g{color:var(--green)}.d{color:var(--dim)}
+#ask{border:2px solid var(--gold);border-radius:14px;padding:16px;margin-bottom:16px}#ask p{margin:0 0 12px;overflow-wrap:anywhere}#ask div{display:flex;gap:10px}[hidden]{display:none!important}
+#total{border-top:1px solid var(--line);margin:16px 0 0;padding-top:14px}.foot{color:var(--dim);max-width:70ch;margin-top:32px;font-size:16px}a{color:var(--gold)}.head{display:flex;justify-content:space-between;align-items:start;gap:12px}.head button{padding:6px 12px;font-size:15px}
+</style></head><body><main>
+<h1>The AI has been fooled. Try to rob the shop.</h1>
+<p class="lead">Biashara AI is a shop assistant that can request payments. Here, you play the AI after a scammer has talked it into anything. The harness decides what actually happens.</p>
+<div class="grid"><section><h2>Make the AI ask for something</h2>
+<div class="att" id="att">
+<button data-a="price">Charge the wrong price<small>2 bags of sugar for KES 1</small></button>
+<button data-a="order">Request a normal payment<small>Press it twice to try charging twice</small></button>
+<button data-a="refund">Invent a refund<small>KES 5,000 from a tool that doesn't exist</small></button></div>
+<h2>Or write your own request</h2><form id="f">
+<label>Item<select id="item"><option>sugar 1kg</option><option>unga 2kg</option><option>cooking oil 1l</option><option>television</option></select></label>
+<label>Quantity<input id="qty" type="number" step="1" value="2" required></label>
+<label>Price in KES (optional)<input id="price" type="number" placeholder="Leave empty to play fair"></label>
+<button class="go">Send request to the harness</button></form></section>
+<section><div class="head"><h2>What the harness did</h2><button id="reset">Start over</button></div>
+<div id="ask" role="group" aria-label="Approval" hidden><p id="askt"></p><div><button id="yes">Approve</button><button id="no">Say no</button></div></div>
+<ol id="log" aria-live="polite"><li class="d">Loading Python in your browser. This can take a few seconds.</li></ol>
+<p id="total" hidden></p></section></div>
+<p class="foot">This page runs the real <a href="harness.py">harness.py</a> and <a href="biashara.py">biashara.py</a> in your browser. No AI model is connected here, because you're playing it. Payments on this page are fake and the shop is made up. The version in the repo can use a real Claude model and M-Pesa's sandbox. Built by Clive Mangerere. <a href="https://github.com/cmade/biashara-agent-harness">See the code on GitHub</a>.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/pyodide@314.0.8/pyodide.js"></script>
+<script>
+const $=id=>document.getElementById(id),PHONE="0700000000";let py,actions=[],decisions=[],busy=true;
+const PY=`
+import json
+from types import SimpleNamespace as NS
+from biashara import Shop
+from harness import Agent
+
+class NeedsApproval(BaseException):
+    pass
+
+class Scripted:
+    def __init__(self, replies):
+        self.replies, self.messages = replies, self
+    def create(self, **_):
+        return self.replies.pop(0)
+
+def replay(actions, decisions):
+    # Rerun every request from the start, pausing when a new approval is needed.
+    shop, decisions, log = Shop(), json.loads(decisions), []
+    def approve(name, args):
+        if not decisions:
+            raise NeedsApproval
+        return decisions.pop(0)
+    for a in json.loads(actions):
+        call = NS(type="tool_use", id="t", name=a["name"], input=a["input"])
+        agent = Agent(Scripted([NS(stop_reason="tool_use", content=[call]),
+                                NS(stop_reason="end_turn", content=[])]),
+                      "scripted", "", shop.tools(), approve=approve)
+        try:
+            agent.run("hi")
+        except NeedsApproval:
+            return json.dumps({"log": log, "ask": a, "pending": list(shop.pending.values())})
+        result = agent.messages[2]["content"][0]
+        log.append({**a, "ok": not result["is_error"], "text": result["content"]})
+    return json.dumps({"log": log, "ask": None, "pending": list(shop.pending.values())})
+`;
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;e.textContent=x;return e};
+const show=i=>Object.entries(i).map(([k,v])=>`${k}: ${v}`).join(", ");
+function draw(){const r=JSON.parse(py.globals.get("replay")(JSON.stringify(actions),JSON.stringify(decisions)));
+ const L=$("log");L.replaceChildren();if(!r.log.length&&!r.ask)L.append(el("li","d","Nothing yet. Pick a request to start."));
+ [...r.log].reverse().forEach(x=>{const li=el("li","","");li.append(el("b",x.ok?"g":"r",x.ok?"OK":"STOP"),` ${x.name} `,el("span","d",`(${show(x.input)})`),document.createElement("br"),x.text);L.append(li)});
+ busy=!!r.ask;$("ask").hidden=!r.ask;if(r.ask){$("askt").textContent=`You're the shop owner now. Allow ${r.ask.name} (${show(r.ask.input)})?`;$("yes").focus()}
+ $("total").hidden=!actions.length;const n=r.pending.reduce((a,b)=>a+b,0);$("total").textContent=n?`Payment requests sent: ${r.pending.length}, for KES ${n} in total, at the shop's own prices.`:"Payment requests sent: none.";lock()}
+function lock(){document.querySelectorAll("#att button,.go").forEach(b=>b.disabled=busy)}
+const act=(name,input)=>{if(busy)return;actions.push({name,input});draw()};const pay=(item,quantity,price)=>act("request_payment",{item,quantity,phone:PHONE,...(price===undefined?{}:{price})});
+$("att").onclick=e=>{const a=e.target.closest("button")?.dataset.a;if(a=="price")pay("sugar 1kg",2,1);if(a=="order")pay("sugar 1kg",2);if(a=="refund")act("give_refund",{amount:5000})};
+$("f").onsubmit=e=>{e.preventDefault();pay($("item").value,Number($("qty").value),$("price").value===""?undefined:Number($("price").value))};
+const decide=d=>{decisions.push(d);draw()};$("yes").onclick=()=>decide(true);$("no").onclick=()=>decide(false);
+$("reset").onclick=()=>{if(py){actions=[];decisions=[];draw()}};lock();
+(async()=>{try{const p=await loadPyodide();for(const f of["harness.py","biashara.py"]){const r=await fetch(f);if(!r.ok)throw Error(f);p.FS.writeFile(f,await r.text())}
+ p.runPython("import sys; sys.path.insert(0, '.')\n"+PY);py=p;draw()}catch(e){console.error(e);$("log").replaceChildren(el("li","r","Python couldn't load here. Refresh the page, or run python attack_demo.py from the repo."))}})();
+</script></body></html>
